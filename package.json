@@ -4,7 +4,7 @@
   "description": "Zero-dependency CLI for AlertOnDown.com: instant 5-stage HTTP waterfalls, SSL/DNS/RBL diagnostics (no signup), deploy markers, and alertondown.yaml Monitoring-as-Code sync.",
   "type": "module",
   "bin": {
-    "alertondown": "./bin/alertondown.mjs"
+    "alertondown": "bin/alertondown.mjs"
   },
   "files": [
     "bin/",
@@ -32,6 +32,6 @@
   "homepage": "https://alertondown.com/docs/api",
   "repository": {
     "type": "git",
-    "url": "https://github.com/dubeychandan996/alertondown-cli.git"
+    "url": "git+https://github.com/dubeychandan996/alertondown-cli.git"
   }
 }
