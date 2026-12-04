@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const DEFAULT_BASE_URL = "https://alertondown.com";
 
 const C = {
@@ -18,8 +19,13 @@ const C = {
 export function parseArgs(argv) {
   const positionals = [];
   const flags = {};
+  let passthrough = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === "--") {
+      passthrough = argv.slice(i + 1);
+      break;
+    }
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq !== -1) {
@@ -42,7 +48,7 @@ export function parseArgs(argv) {
       positionals.push(arg);
     }
   }
-  return { command: positionals[0] || "help", args: positionals.slice(1), flags };
+  return { command: positionals[0] || "help", args: positionals.slice(1), flags, passthrough };
 }
 
 export function renderWaterfallBars(stages) {
@@ -128,6 +134,9 @@ ${C.bold}FREE DIAGNOSTIC COMMANDS (No signup or API key required)${C.reset}
   alertondown dns <domain>         Resolve A, AAAA, MX, NS, TXT plus SPF & DMARC validation
   alertondown rbl <host-or-ip>     Check 10 live DNSBL spam blocklists (Spamhaus, Barracuda, etc.)
 
+${C.bold}CRON / DEAD-MAN'S-SWITCH WRAPPER (Healthchecks.io / Cronitor compatible)${C.reset}
+  alertondown cron <token|url> -- <cmd...>   Ping /start, run command, report exit code & duration
+
 ${C.bold}WORKSPACE COMMANDS (Set ALERTONDOWN_API_KEY or pass --api-key)${C.reset}
   alertondown monitors             List workspace monitors with live status, latency & SLA
   alertondown incidents            List recent downtime incidents & root cause codes
@@ -170,7 +179,7 @@ async function apiFetch(fetchImpl, baseUrl, endpoint, { method = "GET", apiKey, 
 }
 
 export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd = process.cwd(), out = console.log } = {}) {
-  const { command, args, flags } = parseArgs(argv);
+  const { command, args, flags, passthrough } = parseArgs(argv);
 
   if (flags.version || command === "version") {
     out(`alertondown v${VERSION}`);
@@ -184,6 +193,65 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
   const baseUrl = String(flags["base-url"] || env.ALERTONDOWN_BASE_URL || DEFAULT_BASE_URL);
   const apiKey = String(flags["api-key"] || env.ALERTONDOWN_API_KEY || "").trim();
   const asJson = Boolean(flags.json);
+
+  // 0. Dead-Man's-Switch Cron Wrapper (no API key required — uses monitor heartbeat token/URL)
+  if (command === "cron" || command === "run") {
+    const tokenOrUrl = args[0];
+    const cmdParts = passthrough.length > 0 ? passthrough : args.slice(1);
+    if (!tokenOrUrl || cmdParts.length === 0) {
+      throw new Error("Usage: alertondown cron <heartbeat-token-or-url> -- <command...>");
+    }
+    const hbUrl = /^https?:\/\//i.test(tokenOrUrl)
+      ? tokenOrUrl.replace(/\/+$/, "")
+      : `${baseUrl.replace(/\/+$/, "")}/hb/${encodeURIComponent(tokenOrUrl)}`;
+
+    const pingBestEffort = async (suffix, payload) => {
+      try {
+        await fetchImpl(`${hbUrl}${suffix}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": `alertondown-cli/${VERSION}` },
+          body: JSON.stringify(payload),
+        });
+      } catch {
+        // Never break the wrapped cron job if telemetry ping fails
+      }
+    };
+
+    const startedAt = Date.now();
+    await pingBestEffort("/start", { status: "start" });
+
+    const [bin, ...cmdArgs] = cmdParts;
+    const exitCode = await new Promise((resolve) => {
+      const child = spawn(bin, cmdArgs, { stdio: "inherit", shell: Boolean(flags.shell), cwd });
+      child.on("error", (err) => {
+        out(`${C.red}✖${C.reset} Failed to spawn '${bin}': ${err.message}`);
+        resolve(127);
+      });
+      child.on("close", (code, signal) => {
+        if (typeof code === "number") resolve(code);
+        else resolve(signal ? 128 : 1);
+      });
+    });
+
+    const durationMs = Math.max(1, Date.now() - startedAt);
+    if (exitCode === 0) {
+      await pingBestEffort("", { status: "ok", exitCode: 0, durationMs });
+      if (!flags.quiet) {
+        out(`${C.green}✔${C.reset} Cron succeeded in ${durationMs}ms (heartbeat recorded)`);
+      }
+    } else {
+      await pingBestEffort("/fail", {
+        status: "fail",
+        exitCode,
+        durationMs,
+        message: `Command '${bin}' exited with status ${exitCode} after ${durationMs}ms`,
+      });
+      if (!flags.quiet) {
+        out(`${C.red}✖${C.reset} Cron failed with exit code ${exitCode} in ${durationMs}ms (incident triggered)`);
+      }
+    }
+    return exitCode;
+  }
 
   // 1. Public Zero-Signup Diagnostic Commands
   if (["check", "ssl", "dns", "rbl"].includes(command)) {

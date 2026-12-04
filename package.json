@@ -1,6 +1,6 @@
 {
   "name": "@alertondown/cli",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency CLI for AlertOnDown.com: instant 5-stage HTTP waterfalls, SSL/DNS/RBL diagnostics (no signup), deploy markers, and alertondown.yaml Monitoring-as-Code sync.",
   "type": "module",
   "bin": {
