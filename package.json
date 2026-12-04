@@ -1,0 +1,37 @@
+{
+  "name": "@alertondown/cli",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI for AlertOnDown.com: instant 5-stage HTTP waterfalls, SSL/DNS/RBL diagnostics (no signup), deploy markers, and alertondown.yaml Monitoring-as-Code sync.",
+  "type": "module",
+  "bin": {
+    "alertondown": "./bin/alertondown.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "alertondown",
+    "uptime",
+    "monitoring",
+    "http-waterfall",
+    "ssl-checker",
+    "dns-lookup",
+    "devops",
+    "sre",
+    "cli",
+    "monitoring-as-code"
+  ],
+  "author": "AlertOnDown <support@alertondown.com> (https://alertondown.com)",
+  "license": "MIT",
+  "homepage": "https://alertondown.com/docs/api",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dubeychandan996/alertondown-cli.git"
+  }
+}
