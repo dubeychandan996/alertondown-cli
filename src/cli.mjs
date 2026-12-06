@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const DEFAULT_BASE_URL = "https://alertondown.com";
 
 const C = {
@@ -133,6 +133,10 @@ ${C.bold}FREE DIAGNOSTIC COMMANDS (No signup or API key required)${C.reset}
   alertondown ssl <domain>         Inspect TLS version, issuer, SANs & certificate expiry countdown
   alertondown dns <domain>         Resolve A, AAAA, MX, NS, TXT plus SPF & DMARC validation
   alertondown rbl <host-or-ip>     Check 10 live DNSBL spam blocklists (Spamhaus, Barracuda, etc.)
+  alertondown port <host> [ports]  Probe TCP ports (e.g. 80 443 22 5432) & measure handshake latency
+  alertondown rdap <domain>        Live RDAP/WHOIS domain expiry countdown, registrar & nameservers
+  alertondown headers <url>        Grade HTTP security headers (A+ to F) & detect SEO noindex traps
+  alertondown redirects <url>      Trace 301/302/307/308 redirect chain, HTTPS upgrade & loops
 
 ${C.bold}CRON / DEAD-MAN'S-SWITCH WRAPPER (Healthchecks.io / Cronitor compatible)${C.reset}
   alertondown cron <token|url> -- <cmd...>   Ping /start, run command, report exit code & duration
@@ -254,15 +258,36 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
   }
 
   // 1. Public Zero-Signup Diagnostic Commands
-  if (["check", "ssl", "dns", "rbl"].includes(command)) {
+  if (["check", "ssl", "dns", "rbl", "port", "rdap", "whois", "headers", "redirects"].includes(command)) {
     const target = args[0];
     if (!target) {
       throw new Error(`Missing target. Example: alertondown ${command} https://alertondown.com`);
     }
-    const modeMap = { check: "http", ssl: "ssl", dns: "dns", rbl: "blacklist" };
+    const modeMap = {
+      check: "http",
+      ssl: "ssl",
+      dns: "dns",
+      rbl: "blacklist",
+      port: "port",
+      rdap: "rdap",
+      whois: "rdap",
+      headers: "headers",
+      redirects: "redirects",
+    };
+    const reqBody = { mode: modeMap[command], target };
+    if (command === "port" && args.length > 1) {
+      const parsedPorts = args
+        .slice(1)
+        .join(",")
+        .split(/[,\s]+/)
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535)
+        .slice(0, 8);
+      if (parsedPorts.length > 0) reqBody.ports = parsedPorts;
+    }
     const res = await apiFetch(fetchImpl, baseUrl, "/api/v1/tools/check", {
       method: "POST",
-      body: { mode: modeMap[command], target },
+      body: reqBody,
     });
     if (asJson) {
       out(JSON.stringify(res, null, 2));
@@ -323,6 +348,47 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
       }
       out("");
       return listed.length === 0 ? 0 : 2;
+    }
+    if (command === "port") {
+      out(`\n${C.bold}TCP Port Scan · ${d.hostname || target} (${d.resolvedIp || "—"})${C.reset}  ${C.green}[${d.openCount ?? 0}/${d.totalChecked ?? 0} OPEN]${C.reset}\n`);
+      for (const r of d.results || []) {
+        const badge = r.open ? `${C.green}✔ OPEN  ${C.reset}` : `${C.red}✖ CLOSED${C.reset}`;
+        const detail = r.open ? `${r.latencyMs}ms handshake` : r.error || "unreachable";
+        out(`  ${badge}  ${String(r.port).padEnd(6)} ${String(r.service || "").padEnd(16)} ${C.dim}${detail}${C.reset}`);
+      }
+      out("");
+      return (d.openCount ?? 0) > 0 ? 0 : 2;
+    }
+    if (command === "rdap" || command === "whois") {
+      out(`\n${C.bold}RDAP Domain Info · ${d.domain || target}${C.reset}  ${C.dim}(${d.lookupMs ?? 0}ms)${C.reset}`);
+      out(`  Registrar   : ${d.registrar || "Unknown / Redacted"}`);
+      out(`  Created     : ${d.createdAt ? String(d.createdAt).slice(0, 10) : "—"}`);
+      out(`  Expires     : ${d.expiresAt ? String(d.expiresAt).slice(0, 10) : "—"} (${d.daysUntilExpiry ?? "?"} days left)`);
+      out(`  DNSSEC      : ${d.dnssecSigned ? `${C.green}Signed${C.reset}` : `${C.yellow}Unsigned${C.reset}`}`);
+      out(`  Nameservers : ${(d.nameservers || []).join(", ") || "—"}\n`);
+      return 0;
+    }
+    if (command === "headers") {
+      const noindex = Boolean(d.seoGuard?.noindexDetected);
+      out(`\n${C.bold}HTTP Security & SEO Headers · ${d.hostname || target}${C.reset}  ${C.green}[Grade ${d.grade || "?"} · ${d.score ?? 0}/100]${C.reset}`);
+      out(`  SEO Guard   : ${noindex ? `${C.red}⚠ noindex detected!${C.reset}` : `${C.green}Indexable (no noindex trap)${C.reset}`}`);
+      if (d.leaks?.xPoweredBy) out(`  Leak        : ${C.yellow}X-Powered-By: ${d.leaks.xPoweredBy}${C.reset}`);
+      out("");
+      for (const c of d.checks || []) {
+        const icon = c.status === "pass" ? `${C.green}✔${C.reset}` : c.status === "warn" ? `${C.yellow}!${C.reset}` : `${C.red}✖${C.reset}`;
+        out(`  ${icon} ${c.header.padEnd(28)} ${C.dim}${c.present ? "present" : "missing"}${C.reset}`);
+      }
+      out("");
+      return 0;
+    }
+    if (command === "redirects") {
+      out(`\n${C.bold}HTTP Redirect Trace · ${d.initialUrl || target}${C.reset}  ${C.dim}(${d.redirectCount ?? 0} redirect(s), ${d.totalMs ?? 0}ms)${C.reset}\n`);
+      for (const h of d.hops || []) {
+        out(`  #${h.hop}  ${C.bold}HTTP ${h.statusCode}${C.reset}  ${h.url}  ${C.dim}(${h.durationMs}ms)${C.reset}`);
+      }
+      if (d.loopDetected) out(`\n  ${C.red}✖ Redirect loop detected!${C.reset}`);
+      out(`  Final: ${d.finalUrl || target} ${d.upgradedToHttps ? `${C.green}(HTTPS enforced)${C.reset}` : ""}\n`);
+      return d.loopDetected ? 2 : 0;
     }
   }
 
