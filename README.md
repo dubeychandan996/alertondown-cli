@@ -2,32 +2,45 @@
 
 Zero-dependency terminal CLI for [AlertOnDown.com](https://alertondown.com):
 
-- **Zero-Signup Terminal Diagnostics**: Run live 5-stage HTTP timing waterfalls (`DNS / TCP / TLS / TTFB / Transfer`), SSL/TLS expiry checks, DNS/SPF/DMARC lookups, and 10-RBL spam blacklist scans with **no account or API key required**.
+- **Zero-Signup Terminal Diagnostics**: Run a 5-in-1 0–100 site health audit (`--fail-under` CI gate), live 5-stage HTTP timing waterfalls, 6-resolver global DNS propagation, SPF/DKIM/DMARC/10-RBL email deliverability grading, `robots.txt` + `sitemap.xml` bot simulation, SSL expiry, TCP port checks, RDAP domain renewal, security headers, and redirect traces with **no account or API key required**.
 - **Dead-Man's-Switch Cron Wrapper**: Wrap any cron job, backup, or ETL script with `alertondown cron <token> -- <command>` — automatically reports `/start`, execution duration, and non-zero `/fail` exit codes (Healthchecks.io / Cronitor compatible).
 - **Workspace Operations & Monitoring-as-Code**: List monitors, review incidents, trigger instant probes, pause/resume during releases, post CI/CD deploy markers, and sync declarative `alertondown.yaml` files.
 
 ## Run Immediately (Zero Install)
 
 ```bash
+# 5-in-1 0–100 site health audit (use --fail-under 80 as a CI/CD deploy gate)
+npx @alertondown/cli audit https://alertondown.com --fail-under 80
+
 # 5-stage HTTP timing waterfall (no signup required)
 npx @alertondown/cli check https://alertondown.com
 
-# Inspect SSL/TLS certificate & days remaining
+# 6-resolver global DNS propagation sweep (Cloudflare, Google, AdGuard, Control D, DNS.SB EU, Alibaba APAC)
+npx @alertondown/cli propagate alertondown.com --type A
+
+# 0–100 Email Deliverability Grader (MX, SPF, 12 DKIM selectors, DMARC & 10 RBLs)
+npx @alertondown/cli email alertondown.com
+
+# robots.txt rule simulator (Googlebot/GPTBot/ClaudeBot) & sitemap.xml validator
+npx @alertondown/cli seo https://alertondown.com --path /status-pages
+
+# Inspect SSL/TLS, TCP ports, RDAP domain renewal, security headers, redirects, or 10 RBLs
 npx @alertondown/cli ssl alertondown.com
-
-# Live DNS + SPF + DMARC verification
-npx @alertondown/cli dns alertondown.com
-
-# Scan 10 live DNSBL spam blocklists
+npx @alertondown/cli port alertondown.com 80 443
+npx @alertondown/cli rdap alertondown.com
+npx @alertondown/cli headers https://alertondown.com
+npx @alertondown/cli redirects http://alertondown.com
 npx @alertondown/cli rbl alertondown.com
 ```
 
-### Install Globally (npm or Homebrew)
+### Install Globally (npm, Homebrew, or Docker)
 
 ```bash
 npm install -g @alertondown/cli
 # or via Homebrew:
 brew install dubeychandan996/tap/alertondown
+# or via Docker (multi-arch GHCR):
+docker run --rm ghcr.io/dubeychandan996/alertondown-cli check https://alertondown.com
 ```
 
 ## Dead-Man's-Switch Cron Wrapper

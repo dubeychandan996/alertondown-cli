@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const DEFAULT_BASE_URL = "https://alertondown.com";
 
 const C = {
@@ -129,9 +129,13 @@ export function printHelp(out = console.log) {
   out(`${C.bold}${C.amber}alertondown${C.reset} v${VERSION} — Global Uptime, 5-Stage HTTP Waterfalls & Monitoring-as-Code CLI
 
 ${C.bold}FREE DIAGNOSTIC COMMANDS (No signup or API key required)${C.reset}
+  alertondown audit <url>          5-in-1 0–100 site health scorecard (--fail-under 80 for CI gate)
   alertondown check <url>          Live 5-stage HTTP waterfall (DNS / TCP / TLS / TTFB / Transfer)
   alertondown ssl <domain>         Inspect TLS version, issuer, SANs & certificate expiry countdown
   alertondown dns <domain>         Resolve A, AAAA, MX, NS, TXT plus SPF & DMARC validation
+  alertondown propagate <domain>   6-resolver global DNS propagation sweep (--type A|AAAA|MX|TXT|NS|CNAME)
+  alertondown email <domain>       0–100 email deliverability grader: MX, SPF, DKIM (--selector), DMARC & 10-RBL
+  alertondown seo <url>            robots.txt bot simulator (Googlebot/GPTBot/ClaudeBot) & sitemap.xml audit (--path)
   alertondown rbl <host-or-ip>     Check 10 live DNSBL spam blocklists (Spamhaus, Barracuda, etc.)
   alertondown port <host> [ports]  Probe TCP ports (e.g. 80 443 22 5432) & measure handshake latency
   alertondown rdap <domain>        Live RDAP/WHOIS domain expiry countdown, registrar & nameservers
@@ -257,8 +261,76 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
     return exitCode;
   }
 
+  // 1a. 5-in-1 Site Health Audit (parallel live probes + optional --fail-under CI gate)
+  if (command === "audit") {
+    const rawTarget = args[0];
+    if (!rawTarget) {
+      throw new Error("Missing URL. Example: alertondown audit https://alertondown.com --fail-under 80");
+    }
+    const urlTarget = rawTarget.includes("://") ? rawTarget : `https://${rawTarget}`;
+    const host = new URL(urlTarget).hostname;
+    const callTool = async (mode, target) => {
+      try {
+        const r = await apiFetch(fetchImpl, baseUrl, "/api/v1/tools/check", {
+          method: "POST",
+          body: { mode, target },
+        });
+        return r.data || null;
+      } catch {
+        return null;
+      }
+    };
+    const [httpData, sslData, hdrData, dnsData, rdapData] = await Promise.all([
+      callTool("http", urlTarget),
+      callTool("ssl", host),
+      callTool("headers", urlTarget),
+      callTool("dns", host),
+      callTool("rdap", host),
+    ]);
+
+    const httpPts = httpData?.isUp ? (httpData.waterfall?.totalMs < 1500 ? 25 : 20) : 0;
+    const sslPts = sslData?.authorized && (sslData.daysRemaining ?? 0) > 14 ? 20 : sslData?.authorized ? 14 : 0;
+    const hdrPts = hdrData?.score !== undefined ? Math.round((Number(hdrData.score) / 100) * 25) : 0;
+    const dnsPts =
+      (dnsData?.records?.A?.length ? 5 : 0) +
+      (dnsData?.emailSecurity?.hasSpf ? 5 : 0) +
+      (dnsData?.emailSecurity?.hasDmarc ? 5 : 0);
+    const rdapPts = rdapData?.daysUntilExpiry != null ? (rdapData.daysUntilExpiry > 30 ? 15 : 8) : 10;
+    const score = Math.min(100, httpPts + sslPts + hdrPts + dnsPts + rdapPts);
+    const grade = score >= 92 ? "A+" : score >= 82 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : "F";
+    const summary = {
+      target: urlTarget,
+      host,
+      score,
+      grade,
+      breakdown: { http: `${httpPts}/25`, ssl: `${sslPts}/20`, headers: `${hdrPts}/25`, dns: `${dnsPts}/15`, rdap: `${rdapPts}/15` },
+      http: httpData,
+      ssl: sslData,
+      headers: hdrData,
+      dns: dnsData,
+      rdap: rdapData,
+    };
+    const failUnder = flags["fail-under"] !== undefined ? Number(flags["fail-under"]) : null;
+    if (asJson) {
+      out(JSON.stringify(summary, null, 2));
+    } else {
+      const color = score >= 82 ? C.green : score >= 65 ? C.yellow : C.red;
+      out(`\n${C.bold}5-in-1 Site Health Audit · ${host}${C.reset}  ${color}[Grade ${grade} · ${score}/100]${C.reset}\n`);
+      out(`  HTTP Waterfall : ${httpData?.isUp ? `${C.green}UP HTTP ${httpData.statusCode} (${httpData.waterfall?.totalMs ?? 0}ms)${C.reset}` : `${C.red}DOWN${C.reset}`}  ${C.dim}[${httpPts}/25]${C.reset}`);
+      out(`  SSL / TLS      : ${sslData?.authorized ? `${C.green}${sslData.protocol} · ${sslData.daysRemaining}d left (Grade ${sslData.grade})${C.reset}` : `${C.red}Invalid/Missing${C.reset}`}  ${C.dim}[${sslPts}/20]${C.reset}`);
+      out(`  Sec & SEO Hdrs : ${hdrData ? `Grade ${hdrData.grade} (${hdrData.score}/100)${hdrData.seoGuard?.noindexDetected ? ` · ${C.red}NOINDEX!${C.reset}` : " · Indexable"}` : "Unavailable"}  ${C.dim}[${hdrPts}/25]${C.reset}`);
+      out(`  DNS / Email    : A=${dnsData?.records?.A?.length ?? 0} · SPF=${dnsData?.emailSecurity?.hasSpf ? "OK" : "Missing"} · DMARC=${dnsData?.emailSecurity?.hasDmarc ? "OK" : "Missing"}  ${C.dim}[${dnsPts}/15]${C.reset}`);
+      out(`  RDAP Renewal   : ${rdapData?.daysUntilExpiry != null ? `${rdapData.daysUntilExpiry}d left (${rdapData.registrar || "Registrar"})` : "Not disclosed"}  ${C.dim}[${rdapPts}/15]${C.reset}\n`);
+      if (failUnder !== null && Number.isFinite(failUnder) && score < failUnder) {
+        out(`${C.red}✖ Audit score ${score} is below --fail-under ${failUnder}${C.reset}\n`);
+      }
+    }
+    if (failUnder !== null && Number.isFinite(failUnder) && score < failUnder) return 2;
+    return httpData?.isUp ? 0 : 2;
+  }
+
   // 1. Public Zero-Signup Diagnostic Commands
-  if (["check", "ssl", "dns", "rbl", "port", "rdap", "whois", "headers", "redirects"].includes(command)) {
+  if (["check", "ssl", "dns", "propagate", "email", "seo", "rbl", "port", "rdap", "whois", "headers", "redirects"].includes(command)) {
     const target = args[0];
     if (!target) {
       throw new Error(`Missing target. Example: alertondown ${command} https://alertondown.com`);
@@ -267,6 +339,9 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
       check: "http",
       ssl: "ssl",
       dns: "dns",
+      propagate: "dns-propagation",
+      email: "email-deliverability",
+      seo: "seo-crawl",
       rbl: "blacklist",
       port: "port",
       rdap: "rdap",
@@ -275,6 +350,15 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
       redirects: "redirects",
     };
     const reqBody = { mode: modeMap[command], target };
+    if (command === "propagate" && flags.type) {
+      reqBody.recordType = String(flags.type).toUpperCase();
+    }
+    if (command === "email" && flags.selector) {
+      reqBody.selector = String(flags.selector);
+    }
+    if (command === "seo" && flags.path) {
+      reqBody.testPath = String(flags.path);
+    }
     if (command === "port" && args.length > 1) {
       const parsedPorts = args
         .slice(1)
@@ -389,6 +473,43 @@ export async function runCli(argv, { fetchImpl = fetch, env = process.env, cwd =
       if (d.loopDetected) out(`\n  ${C.red}✖ Redirect loop detected!${C.reset}`);
       out(`  Final: ${d.finalUrl || target} ${d.upgradedToHttps ? `${C.green}(HTTPS enforced)${C.reset}` : ""}\n`);
       return d.loopDetected ? 2 : 0;
+    }
+    if (command === "propagate") {
+      out(`\n${C.bold}Global DNS Propagation · ${d.hostname || target} (${d.recordType || "A"})${C.reset}  ${d.fullyPropagated ? `${C.green}[100% Synced · ${d.totalMs ?? 0}ms]${C.reset}` : `${C.yellow}[${d.synchronizedCount}/${d.totalResolvers} Consensus · ${d.totalMs ?? 0}ms]${C.reset}`}\n`);
+      for (const r of d.resolvers || []) {
+        const icon = r.status === "error" ? `${C.red}✖${C.reset}` : r.matchesConsensus ? `${C.green}✔${C.reset}` : `${C.yellow}!${C.reset}`;
+        const val = (r.records || []).slice(0, 3).join(", ") || r.error || "No records";
+        out(`  ${icon} ${String(r.name).padEnd(18)} ${String(r.ip).padEnd(15)} ${String(r.latencyMs + "ms").padStart(6)}  ${val}`);
+      }
+      out("");
+      return 0;
+    }
+    if (command === "email") {
+      const tone = (d.score ?? 0) >= 85 ? C.green : (d.score ?? 0) >= 65 ? C.yellow : C.red;
+      out(`\n${C.bold}Email Deliverability Audit · ${d.hostname || target}${C.reset}  ${tone}[Grade ${d.grade || "?"} · ${d.score ?? 0}/100]${C.reset}\n`);
+      out(`  MX    : ${(d.mx || []).map((m) => `${m.exchange} (${m.priority})`).join(", ") || "Missing"}`);
+      out(`  SPF   : ${d.spf?.present ? `${C.green}Present${C.reset} (${d.spf.estimatedLookups}/10 lookups, ${d.spf.allMechanism || "no all"})` : `${C.red}Missing${C.reset}`}`);
+      out(`  DMARC : ${d.dmarc?.present ? `${C.green}Present${C.reset} (p=${d.dmarc.policy || "none"})` : `${C.red}Missing${C.reset}`}`);
+      out(`  DKIM  : ${d.dkim?.foundCount ? `${C.green}${d.dkim.found.map((x) => x.selector).join(", ")}${C.reset}` : `${C.yellow}None detected on common selectors${C.reset}`}`);
+      out(`  10-RBL: ${d.rbl?.clean ? `${C.green}Clean (${d.rbl.totalChecked} checked)${C.reset}` : `${C.red}Listed on ${(d.rbl?.listedOn || []).join(", ")}${C.reset}`}`);
+      if ((d.issues || []).length > 0) {
+        out(`\n  ${C.yellow}Action Items:${C.reset}`);
+        for (const iss of d.issues) out(`    - ${iss}`);
+      }
+      out("");
+      return (d.score ?? 0) >= 60 ? 0 : 2;
+    }
+    if (command === "seo") {
+      const tone = (d.score ?? 0) >= 85 ? C.green : (d.score ?? 0) >= 65 ? C.yellow : C.red;
+      out(`\n${C.bold}robots.txt & sitemap.xml Audit · ${d.hostname || target} (${d.testPath || "/"})${C.reset}  ${tone}[Grade ${d.grade || "?"} · ${d.score ?? 0}/100]${C.reset}\n`);
+      out(`  robots.txt : ${d.robots?.found ? `${C.green}HTTP ${d.robots.status} (${d.robots.ruleCount} rules)${C.reset}` : `${C.red}Missing / HTTP ${d.robots?.status}${C.reset}`}`);
+      out(`  sitemap.xml: ${d.sitemap?.validXml ? `${C.green}HTTP ${d.sitemap.status} · ${d.sitemap.urlCount} URLs (${d.sitemap.kind})${C.reset}` : `${C.red}Invalid / HTTP ${d.sitemap?.status}${C.reset}`}\n`);
+      for (const b of d.botResults || []) {
+        const badge = b.allowed ? `${C.green}✔ ALLOWED${C.reset}` : `${C.red}✖ BLOCKED${C.reset}`;
+        out(`  ${badge}  ${String(b.agent).padEnd(15)} ${C.dim}${b.matchedRule}${C.reset}`);
+      }
+      out("");
+      return (d.score ?? 0) >= 60 ? 0 : 2;
     }
   }
 

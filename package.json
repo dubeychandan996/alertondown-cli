@@ -1,7 +1,7 @@
 {
   "name": "@alertondown/cli",
-  "version": "1.2.0",
-  "description": "Zero-dependency CLI for AlertOnDown.com: instant 5-stage HTTP waterfalls, SSL/DNS/RBL/TCP-port/RDAP/headers/redirects diagnostics (no signup), cron wrapper, deploy markers, and alertondown.yaml sync.",
+  "version": "1.3.0",
+  "description": "Zero-dependency CLI for AlertOnDown.com: instant 5-stage HTTP waterfalls, 5-in-1 site audit (--fail-under CI gate), 6-resolver DNS propagation, SPF/DKIM/DMARC email grader, robots.txt/sitemap audit, SSL/RBL/TCP-port/RDAP checks, cron wrapper, and alertondown.yaml sync.",
   "type": "module",
   "bin": {
     "alertondown": "bin/alertondown.mjs"
